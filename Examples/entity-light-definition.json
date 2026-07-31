@@ -1,0 +1,12 @@
+{
+  "__comment": "v0.2 PREVIEW - the JSON definition loader ships in Truly Bright v0.2. File location: data/examplemod/dynamiclights/entity/burning_creeper.json. Definitions stack; the first matching definition in load order wins per entity per tick. The 'match' object is the standard predicate JSON format (stable today); custom predicate types registered via EntityPredicate.register() are referenced by their string id.",
+  "id": "examplemod:burning_creeper",
+  "match": {
+    "type": "trulybright:on_fire"
+  },
+  "luminance": {
+    "type": "colored",
+    "value": 14,
+    "color": [1.0, 0.55, 0.15]
+  }
+}

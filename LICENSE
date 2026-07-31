@@ -1,0 +1,23 @@
+Truly Bright API Documentation
+
+Copyright (c) 2026. All Rights Reserved.
+
+Truly Bright is proprietary software. This documentation and the accompanying
+examples describe its public Java API and are provided for reference by
+developers building integrations with Truly Bright.
+
+The example code in the Examples/ directory may be used and adapted for the
+sole purpose of integrating with Truly Bright. No other part of this material
+may be reproduced, copied, modified, distributed, sublicensed, sold, publicly
+performed, publicly displayed, or otherwise used in any form or by any means
+without the prior express written permission of the copyright holder.
+
+Viewing this documentation does not grant any license, express or implied, to
+the underlying intellectual property of Truly Bright.
+
+THE MATERIAL IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE MATERIAL OR THE USE OR OTHER DEALINGS IN THE MATERIAL.
