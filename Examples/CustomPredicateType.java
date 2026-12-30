@@ -1,55 +1,46 @@
 /*
  * CustomPredicateType.java
  *
- * Registers two custom entity-predicate types with Truly Bright's open
- * predicate registry, then shows the same predicates composed in code.
- *
- * Once registered, resource packs and (from v0.2) data-driven definitions can
- * reference the types by string id - no changes to Truly Bright required:
+ * Adds a predicate type that JSON definitions, also those in resource packs, can
+ * then use:
  *
  *   { "type": "examplemod:health_below", "threshold": 6.0 }
- *   { "type": "examplemod:charged" }
  *
- * Usage: call CustomPredicateType.register() from your client initializer,
- * BEFORE anything parses JSON that references these types.
+ * and combines predicates in code.
+ *
+ * Usage: call CustomPredicateType.register() from your client initialization, so
+ * that the type is there when the game first loads its resources.
  */
 package com.examplemod.light;
 
-import dev.trulybright.core.api.predicate.EntityContext;
-import dev.trulybright.core.api.predicate.EntityPredicate;
+import dev.trulybright.api.EntityContext;
+import dev.trulybright.api.EntityPredicate;
+import dev.trulybright.api.TrulyBrightAPI;
 
 public final class CustomPredicateType {
 	private CustomPredicateType() {}
 
 	public static void register() {
-		// Matches entities below a configurable health threshold.
-		EntityPredicate.register("examplemod:health_below", json -> {
+		// Runs once for each JSON file that uses the type; the predicate it returns
+		// runs for each entity. If it throws, the file is skipped and the log says so.
+		TrulyBrightAPI.predicateType("examplemod:health_below", json -> {
 			float threshold = json.has("threshold")
 					? json.get("threshold").getAsFloat()
 					: 5.0f;
 			return ctx -> ctx.health() < threshold;
 		});
 
-		// Matches a loader-adapter flag. flag()/attribute() are the escape
-		// hatch for modded state the core API doesn't model - your adapter
-		// (or a Truly Bright loader module) sets "examplemod:charged" on the
-		// EntityContext and this predicate reads it back.
-		EntityPredicate.register("examplemod:charged",
-				json -> ctx -> ctx.flag("examplemod:charged"));
-	}
+		// Creepers that burn, are badly hurt and are not in water. Because the
+		// predicate asks about fire, this also replaces the light of level 15 that
+		// burning entities have otherwise.
+		EntityPredicate burning = EntityContext::isOnFire;
+		EntityPredicate hurt = ctx -> ctx.health() < 6.0f;
+		EntityPredicate inWater = EntityContext::isInWater;
 
-	/**
-	 * The same logic composed in code with the combinators - useful when you
-	 * drive definitions from your own LightBehavior instead of JSON.
-	 */
-	public static EntityPredicate desperateBurningCreeper() {
-		EntityPredicate isCreeper = ctx -> "minecraft:creeper".equals(ctx.typeId());
-		EntityPredicate lowHealth = ctx -> ctx.health() < 6.0f;
-		EntityPredicate notUnderwater = EntityContext::isInWater;
-
-		return isCreeper
-				.and(EntityContext::isOnFire)
-				.and(lowHealth)
-				.and(notUnderwater.negate());
+		TrulyBrightAPI.entity("minecraft:creeper")
+				.luminance(10)
+				.color(1.0f, 0.4f, 0.1f)
+				.when(burning.and(hurt).and(inWater.negate()))
+				.register();
 	}
 }

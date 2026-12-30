@@ -1,676 +1,625 @@
 # Truly Bright API
 
-Official documentation and examples for the **Truly Bright** dynamic-lighting engine API — the public Java surface that lets third-party mods register light-emitting items and entities, implement custom light behaviors, add predicate types, and query dynamic light at runtime.
+Documentation and examples for the public API of [Truly Bright](https://www.curseforge.com/minecraft/mc-mods/truly-bright), the dynamic lighting mod. With it, your mod can make its items and entities glow, add light sources of its own, and tell Truly Bright about inventory slots it does not know.
 
-- Mod ID: `trulybright`
-- Base package: `dev.trulybright`
-- Minecraft: 1.21.1 (NeoForge `21.1.x` and Fabric Loader `0.16.x` + Fabric API `0.116.x`)
-- Java: 21
-- Engine module: `core` — pure Java, zero Minecraft on the classpath
-- Status: v0.1.0
-- Last updated: July 2026
+- **API version:** 0.2.0, in every Truly Bright 1.0.0 jar
+- **Package:** `dev.trulybright.api`
+- **Mod ID:** `trulybright`
+- **Side:** client only
+- **Last updated:** December 2026
 
-Truly Bright makes the world react to light the player carries: held torches, dropped lanterns, burning creepers, glow squid. The engine is built for performance and thread-safety — lock-free reads, copy-on-publish snapshots, exact spatial indexing — and is Embeddium- and Flywheel-compatible. This repository documents everything a mod developer needs to integrate with it.
+The API is the same on every loader and Minecraft version:
+
+| Minecraft | Loaders | Java |
+|-----------|---------|------|
+| 1.20.1 | Forge, Fabric (the Fabric jar also runs on Quilt) | 17 |
+| 1.21.1 | NeoForge, Forge, Fabric, Quilt | 21 |
+| 26.1, 26.2, 26.3, 26.4 (and 26.4.1) | NeoForge, Forge, Fabric, Quilt | 25 |
+
+No type in the API names a Minecraft class, so code that only uses the API works unchanged on all of them. The few places where Minecraft itself differs are listed under [Minecraft version differences](#minecraft-version-differences).
+
+> **Used an earlier version of this page?** It described the internals of 0.1.0 (`BuiltinLuminance`, `LightSource`, `PointLightEntry`, `LightingEngine`). Those are not part of the API. See [Migrating from the 0.1.0 docs](#migrating-from-the-010-docs).
 
 ---
 
 ## Table of Contents
 
-- [Overview](#overview)
 - [Quick Start](#quick-start)
 - [Adding Truly Bright to Your Build](#adding-truly-bright-to-your-build)
-- [Getting the Engine](#getting-the-engine)
-- [Core Concepts](#core-concepts)
-- [Registering Item & Entity Lights](#registering-item--entity-lights)
-- [Built-in Vanilla Lights](#built-in-vanilla-lights)
-- [Custom Light Behaviors](#custom-light-behaviors)
-- [PointLightEntry Reference](#pointlightentry-reference)
-- [Custom Spatial Entries (Advanced)](#custom-spatial-entries-advanced)
-- [Falloff Curves](#falloff-curves)
-- [Light Contributions](#light-contributions)
+- [Optional Dependency](#optional-dependency)
+- [When and Where to Call the API](#when-and-where-to-call-the-api)
+- [Items](#items)
+- [Entities](#entities)
 - [Entity Predicates](#entity-predicates)
-- [Entity Context Reference](#entity-context-reference)
-- [Data-Driven Definitions (v0.2 Preview)](#data-driven-definitions-v02-preview)
-- [Querying the Engine](#querying-the-engine)
-- [Configuration](#configuration)
-- [Lightmap Writer](#lightmap-writer)
-- [Utility Classes](#utility-classes)
-- [Diagnostics](#diagnostics)
-- [Threading Contract](#threading-contract)
-- [Renderer Compatibility](#renderer-compatibility)
-- [Versioning & Roadmap](#versioning--roadmap)
+- [Entity Context](#entity-context)
+- [Light Behaviors](#light-behaviors)
+- [Falloff Curves](#falloff-curves)
+- [Inventory Scanners](#inventory-scanners)
+- [JSON Definitions](#json-definitions)
+- [Which Definition Wins](#which-definition-wins)
+- [Reading Definitions Back](#reading-definitions-back)
+- [Player Settings](#player-settings)
+- [When Your Code Throws](#when-your-code-throws)
+- [Minecraft Version Differences](#minecraft-version-differences)
+- [What Is Not in the API](#what-is-not-in-the-api)
+- [Built-in Lights](#built-in-lights)
+- [Migrating from the 0.1.0 Docs](#migrating-from-the-010-docs)
 - [Examples](#examples)
 - [License](#license)
 
 ---
 
-## Overview
-
-The API has three related surfaces:
-
-1. **The luminance registry** (`BuiltinLuminance`) — a static table declaring which item and entity-type registry IDs emit light, at what level, and whether water puts them out. This is the one-liner integration: register your modded lantern and Truly Bright handles held, dropped, and displayed forms automatically.
-2. **The behavior API** (`LightBehavior`, `LightSource`, `SpatialEntry`, `PointLightEntry`) — for arbitrary programmatic light: pulsing crystals, swept projectile beams, spell volumes, anything whose shape or intensity is decided by your code every tick.
-3. **The predicate API** (`EntityPredicate`, `EntityContext`, `EntityLightDefinition`) — JSON-shaped, data-driven rules for when an entity lights up, with an **open registry** of predicate types that third-party mods can extend without forking Truly Bright.
-
-On top of those sits a **query surface** (`LightingEngine.queryAt(...)` and friends) that any mod may call from any render or worker thread to read the current dynamic light at a block position, plus an in-memory **configuration object** (`CoreConfig`).
-
-All of surface 1–3 lives in the `core` module, which has no Minecraft classes on its classpath — the same API works identically on NeoForge and Fabric, and your integration logic is unit-testable without booting Minecraft.
-
----
-
 ## Quick Start
 
-1. Add Truly Bright to your dev environment (see [build setup](#adding-truly-bright-to-your-build)).
-2. From your mod's client initialization, register what glows:
+Everything starts at `TrulyBrightAPI`. Each builder does nothing until you call `register()`.
 
-   ```java
-   import dev.trulybright.core.light.BuiltinLuminance;
+```java
+import dev.trulybright.api.EntityContext;
+import dev.trulybright.api.TrulyBrightAPI;
 
-   // Your modded lantern glows at level 13 when held, dropped, or displayed,
-   // and goes out underwater — exactly like a vanilla torch.
-   BuiltinLuminance.registerItem("yourmod:copper_lantern", 13, true);
+// Glows at level 13 when held, dropped or in an item frame, and goes out under water.
+TrulyBrightAPI.item("yourmod:copper_torch")
+        .luminance(13)
+        .waterSensitive(true)
+        .register();
 
-   // Your custom mob glows at level 11 by its nature.
-   BuiltinLuminance.registerEntityType("yourmod:ember_spirit", 11);
-   ```
+// An entity that always glows.
+TrulyBrightAPI.entity("yourmod:ember_spirit")
+        .luminance(11)
+        .register();
 
-3. For programmatic light, grab the engine and add a source. `LightSource` is a functional interface, so a lambda is enough:
+// An entity that glows only under a condition.
+TrulyBrightAPI.entity("yourmod:golem")
+        .luminance(8)
+        .when(ctx -> ctx.health() < 10)
+        .register();
+```
 
-   ```java
-   import dev.trulybright.core.engine.LightingEngine;
-   import dev.trulybright.core.engine.source.PointLightEntry;
-   import dev.trulybright.core.light.Falloff;
-   import dev.trulybright.neoforge.TrulyBrightNeoForge; // or dev.trulybright.fabric.TrulyBrightFabric
+If your item is a block item whose block gives off light, you need none of this: without a definition, a block item glows as brightly as its block does when placed.
 
-   LightingEngine engine = TrulyBrightNeoForge.get().engine();
-
-   engine.addSource(sink -> sink.accept(new PointLightEntry(
-           0xC0FFEE,                  // stable source id
-           128.5, 64.0, -42.5,        // world position
-           12.0,                      // luminance, 0–15
-           10.0,                      // max radius in blocks
-           Falloff.SMOOTHSTEP,        // falloff curve
-           1.0f, 0.45f, 0.2f)));      // RGB tint, 0–1 per channel
-   ```
-
-That's the whole integration. The engine polls your source on every snapshot rebuild, indexes the light, dirties exactly the chunk sections it touches, and every render path (vanilla, Embeddium, Flywheel) picks it up.
-
-Complete runnable examples live in the [`Examples/`](#examples) directory.
+If fixed values are all you need, you can also ship [JSON files](#json-definitions) in your mod's assets and write no code at all.
 
 ---
 
 ## Adding Truly Bright to Your Build
 
-Truly Bright is not yet published to a public Maven repository. Until it is, depend on it one of these ways:
+The API classes are inside the mod jar. There is no separate API artifact in a public Maven repository, so compile against the mod jar through [CurseMaven](https://www.cursemaven.com/):
 
-- **Composite build** — clone the Truly Bright repository next to your mod and add `includeBuild("../trulybright")` to your `settings.gradle.kts`, then depend on `dev.trulybright:core` (and the loader module matching your platform).
-- **Local Maven** — run `./gradlew publishToMavenLocal` in the Truly Bright checkout and add `mavenLocal()` plus `modImplementation`/`implementation` coordinates:
-
-  ```kotlin
-  dependencies {
-      // compile against the loader-free API
-      compileOnly("dev.trulybright:core:0.1.0")
-  }
-  ```
-
-- **Jar-in-libs** — drop the built mod jar (from `neoforge/build/libs/` or `fabric/build/libs/`) into a flat-dir repository for development.
-
-Compile against `core` where you can: everything in this document except [Getting the Engine](#getting-the-engine) is loader-free, and coding against `core` keeps your integration portable across both loaders.
-
-At runtime, declare Truly Bright as an **optional dependency** unless your mod requires it — all registration calls are cheap no-ops for players who run without dynamic lighting only in the sense that no light will render; guard your integration behind a mod-loaded check if you want it fully optional.
-
----
-
-## Getting the Engine
-
-Each loader module exposes a singleton entry point with the same shape:
-
-| Loader | Entry point | Engine | Config |
-|--------|-------------|--------|--------|
-| NeoForge | `dev.trulybright.neoforge.TrulyBrightNeoForge.get()` | `.engine()` | `.config()` |
-| Fabric | `dev.trulybright.fabric.TrulyBrightFabric.get()` | `.engine()` | `.config()` |
-
-```java
-LightingEngine engine = TrulyBrightNeoForge.get().engine();
-CoreConfig config = TrulyBrightNeoForge.get().config();
-```
-
-Rules:
-
-- `get()` throws `IllegalStateException` if called before Truly Bright's own mod initializer has run. Call it from your client-setup event, a tick handler, or anywhere after mod construction — not from a static initializer that might load first.
-- The returned instance is published through a `volatile` field, so it is safe to call `get()` from render and chunk-bake worker threads.
-- The engine is **client-side**. On NeoForge the entity scan source and tick handler are only wired on `Dist.CLIENT`; on Fabric the entry point is a `ClientModInitializer`. Do not touch the engine from server logic.
-
----
-
-## Core Concepts
-
-| Concept | Meaning |
-|---------|---------|
-| **Luminance** | Dynamic block-light value in `[0, 15]`, the same scale as vanilla block light. `double`-typed throughout the engine, so fractional levels interpolate smoothly on the lightmap. |
-| **Max radius** | The distance in blocks over which a source's falloff curve is parameterized. The engine indexes each source by its *effective* cutoff radius — the distance where the curve actually reaches zero — which for `LINEAR` is `luminance × maxRadius / 15`. |
-| **Snapshot** | An immutable `SpatialIndex` of every active light contribution, rebuilt on the client tick and published with a single `volatile` write. All queries read the current snapshot lock-free. |
-| **Source** | A `LightSource` you register once. It is *polled* — the engine calls `emit(sink)` on every rebuild and you push entries describing where light is *right now*. There are no move events to track. |
-| **Entry** | A `SpatialEntry` — one contribution at one cell. A torch is one entry; a beam is many entries sharing one source id. |
-| **Source ID** | A stable 64-bit identity for a logical source across rebuilds. The engine diffs per-source fingerprints between frames to dirty only the chunk sections that actually changed. |
-| **Cell** | The spatial index bucket: 8×8×8 blocks (`blockCoord >> 3`). |
-| **Section** | A Minecraft chunk section: 16×16×16 blocks. Dirtying is tracked per section. |
-| **Certification** | An entry whose `fingerprint()` covers every query-visible field can declare `supportsSnapshotReuse() == true`, letting completely static scenes skip index construction entirely. `PointLightEntry` is certified; custom entries default to the safe-but-costly `false`. |
-
-The pipeline each client tick: sources emit → scene fingerprint compared → (unchanged: done, zero allocation) → changed: new `SpatialIndex` built and published → union of changed sources' sections handed to the loader, which schedules chunk rebuilds and pokes Flywheel.
-
-Dynamic light **only brightens**. The lightmap writer keeps the vanilla value whenever vanilla block light already meets or beats the dynamic contribution, and never touches sky light.
-
----
-
-## Registering Item & Entity Lights
-
-`dev.trulybright.core.light.BuiltinLuminance` is the static "what emits light" table. Loader modules consult it during the per-tick entity scan for held items, dropped item entities, and entity types.
-
-```java
-// id, luminance 0–15, waterSensitive
-BuiltinLuminance.registerItem("yourmod:ember_staff", 14, true);
-BuiltinLuminance.registerEntityType("yourmod:will_o_wisp", 12);
-```
-
-| Method | Purpose |
-|--------|---------|
-| `registerItem(String id, int luminance, boolean waterSensitive)` | Register or replace an item light. `waterSensitive = true` means the item emits nothing while its holder is submerged (torch-like). |
-| `registerEntityType(String id, int luminance)` | Register or replace an entity-type light (blaze-like: glows by its nature). |
-| `forItem(String id, boolean submerged)` | Luminance for an item id, `0` if unregistered or doused. |
-| `forEntityType(String id)` | Luminance for an entity type, `0` if unregistered. |
-| `entryFor(String id)` / `entityEntry(String id)` | Raw `ItemEntry(int luminance, boolean waterSensitive)` / boxed luminance lookup — used by loaders to build identity-keyed caches once instead of string-converting every tick. |
-| `isItemRegistered(String id)` / `isEntityTypeRegistered(String id)` | Presence checks. |
-| `registerVanillaDefaults()` | Wires the vanilla table below. Called by Truly Bright's own initializer — you never call this. |
-
-Registration is **idempotent** — registering an id twice replaces the previous entry, so you can also *override* a vanilla default (e.g. dim the torch to 12) by re-registering it from your mod init.
-
-Call `registerItem`/`registerEntityType` any time during client mod init. The table is consulted live during the scan, so ordering against Truly Bright's own initialization does not matter for these two calls.
-
-For items there is also a loader-free description record you can construct and hand to your own tooling:
-
-```java
-public record ItemLightDefinition(String itemId, double luminance, boolean waterSensitive,
-                                  float red, float green, float blue) {
-    public static ItemLightDefinition white(String itemId, double luminance, boolean waterSensitive);
-}
-```
-
----
-
-## Built-in Vanilla Lights
-
-Registered by `BuiltinLuminance.registerVanillaDefaults()` at mod init. Water-sensitive entries stop emitting while the holder is submerged.
-
-**Items** (held, dropped, or displayed):
-
-| Item | Luminance | Water-sensitive |
-|------|-----------|-----------------|
-| `minecraft:torch` | 14 | yes |
-| `minecraft:soul_torch` | 10 | yes |
-| `minecraft:redstone_torch` | 7 | yes |
-| `minecraft:lantern` | 15 | yes |
-| `minecraft:soul_lantern` | 10 | yes |
-| `minecraft:glowstone` | 15 | no |
-| `minecraft:sea_lantern` | 15 | no |
-| `minecraft:shroomlight` | 15 | no |
-| `minecraft:jack_o_lantern` | 15 | no |
-| `minecraft:end_rod` | 14 | no |
-| `minecraft:conduit` | 15 | no |
-| `minecraft:respawn_anchor` | 15 | no |
-| `minecraft:campfire` | 15 | yes |
-| `minecraft:soul_campfire` | 10 | yes |
-| `minecraft:magma_block` | 3 | no |
-| `minecraft:beacon` | 15 | no |
-| `minecraft:crying_obsidian` | 10 | no |
-| `minecraft:enchanting_table` | 7 | no |
-| `minecraft:lava_bucket` | 15 | yes |
-| `minecraft:fire_charge` | 10 | no |
-| `minecraft:blaze_rod` | 10 | no |
-| `minecraft:blaze_powder` | 8 | no |
-| `minecraft:nether_star` | 12 | no |
-| `minecraft:glow_berries` | 14 | yes |
-| `minecraft:glow_ink_sac` | 8 | no |
-| `minecraft:glowstone_dust` | 8 | no |
-| `minecraft:prismarine_crystals` | 8 | no |
-| `minecraft:spectral_arrow` | 8 | no |
-
-**Entity types** (glow by their nature):
-
-| Entity | Luminance |
-|--------|-----------|
-| `minecraft:blaze` | 10 |
-| `minecraft:glow_squid` | 10 |
-| `minecraft:allay` | 8 |
-| `minecraft:fireball` | 14 |
-| `minecraft:small_fireball` | 10 |
-| `minecraft:dragon_fireball` | 14 |
-| `minecraft:wither_skull` | 8 |
-| `minecraft:spectral_arrow` | 8 |
-| `minecraft:experience_orb` | 6 |
-| `minecraft:end_crystal` | 14 |
-
-Burning entities (on-fire state) are lit by the entity scan independently of this table.
-
----
-
-## Custom Light Behaviors
-
-`dev.trulybright.core.api.behavior.LightBehavior` is the extension point for arbitrary moving or time-varying light. It is a marker interface over `LightSource`:
-
-```java
-public interface LightSource {
-    /** Push the entries this source contributes into the sink. */
-    void emit(SpatialEntrySink sink);
-
-    /** True once this source should be removed from the registry. */
-    default boolean isRemoved() { return false; }
-
-    @FunctionalInterface
-    interface SpatialEntrySink {
-        void accept(SpatialEntry entry);
-        default void acceptAll(Stream<SpatialEntry> entries);
+```kotlin
+// build.gradle.kts
+repositories {
+    maven("https://www.cursemaven.com") {
+        content { includeGroup("curse.maven") }
     }
 }
-```
 
-Lifecycle:
-
-1. **Register** once: `engine.addSource(behavior)`.
-2. **Emit** — on every snapshot rebuild the engine calls `emit(sink)` and you push zero or more entries describing the light *this tick*. Most behaviors push `PointLightEntry` instances.
-3. **Remove** — either call `engine.removeSource(behavior)`, or return `true` from `isRemoved()` and the engine drops the source at the start of the next rebuild (handy for lights tied to a despawned projectile).
-
-The sink-based design means one behavior callback can emit many entries: a swept beam pushes N points along the path a projectile traveled this tick; a spell volume pushes a filled box; a status glow pushes a single pulsing point.
-
-Rules for `emit`:
-
-- Runs on the **client main thread** during the tick — keep it cheap; no blocking I/O.
-- Emit *current* state only. The engine handles diffing, dirtying, and cross-frame identity via source ids and fingerprints — you never track what changed.
-- Reuse one **stable `sourceId`** for the same logical light across ticks (all entries of a beam share it). A stable id is what lets the engine dirty only the sections your light actually left or entered when it moves.
-- If `emit` throws a `RuntimeException`, the engine drops that source's partial emissions for the tick and re-polls it on the next rebuild. The client tick loop never goes down because one behavior misbehaved — but don't rely on this as flow control.
-- **Quantize animated values.** The static-scene skip works on fingerprints; a luminance driven raw by nanotime changes every rebuild and forces a full re-index each time. Rounding a pulse to, say, quarter-levels means rebuilds happen only when visible output changes. (See `PulsingCrystalBehavior.java` in Examples.)
-
----
-
-## PointLightEntry Reference
-
-`dev.trulybright.core.engine.source.PointLightEntry` is the entry type nearly every integration emits: one immutable point light at a precise world position. It is fully certified (`supportsSnapshotReuse() == true`), participates in the static-scene skip, and overrides every hot path with allocation-free math.
-
-```java
-// Full constructor — stable source id first.
-new PointLightEntry(long sourceId,
-                    double x, double y, double z,
-                    double luminance, double maxRadius, Falloff falloff,
-                    float red, float green, float blue);
-
-// Convenience — synthesizes a source id from the position quantized to 0.01 blocks.
-// For tests and one-off static lights only; moving lights need a stable id.
-new PointLightEntry(double x, double y, double z,
-                    double luminance, double maxRadius, Falloff falloff,
-                    float red, float green, float blue);
-```
-
-Construction validates its inputs and throws `IllegalArgumentException` when:
-
-| Condition | Reason |
-|-----------|--------|
-| `x`, `y`, or `z` non-finite | Position must be a real world coordinate. |
-| `maxRadius` negative or non-finite | Radius must be a finite, non-negative block distance. |
-| Reach exceeds integer block coordinates | `position ± maxRadius` must stay within `int` block range. |
-| Reach exceeds packed cell coordinates | The dilated cell box must stay inside the ±30M-block world border key space. |
-| Radius touches more than 32,768 chunk sections | A safety ceiling against absurd radii; ordinary lights (radius ≤ ~100) never approach it. |
-
-Remember the engine catches these throws during `emit` and discards the partial emission — validate your own inputs if you construct entries from untrusted data.
-
-Accessors: `x()`, `y()`, `z()`, `luminance()`, `maxRadius()`, `falloff()`, `red()`, `green()`, `blue()`, plus the `SpatialEntry` contract. `affectingRadius()` returns the *cutoff* radius — for `LINEAR` sources dimmer than 15 this is smaller than `maxRadius`, which is why a soul torch indexes a 5.2-block sphere rather than a 7.75-block one.
-
-Block queries sample at block centers (`+0.5`), so a light at `(x+0.5, y+0.5, z+0.5)` centers exactly on a block.
-
----
-
-## Custom Spatial Entries (Advanced)
-
-Implement `dev.trulybright.core.engine.spatial.SpatialEntry` directly only when a point light genuinely cannot express your shape (an area glow with directional falloff, a cylinder, a portal plane). The contract:
-
-| Member | Required | Purpose |
-|--------|----------|---------|
-| `long cellKey()` | yes | The packed 8-block cell containing the entry (see `CellKey`). |
-| `LightContribution contributionAt(int x, int y, int z)` | yes | Colored contribution at a block position; return `LightContribution.ZERO` out of range. |
-| `void distribute(SectionVisitor)` | yes | Visit every chunk section this entry can affect, with the entry's fingerprint. Drives incremental dirtying. |
-| `double luminanceAt(int x, int y, int z)` | recommended | Allocation-free monochrome query; default delegates to `contributionAt`. Override for hot paths — this runs per block during chunk bake. |
-| `double affectingRadius()` | recommended | Bounding-sphere radius in blocks. Default is unbounded, which forces the entry into the global candidate list every query checks. |
-| `double maxLuminance()` | recommended | Upper bound on output. Candidate lists sort by it descending and early-terminate; default 15. |
-| `boolean forEachCoveredCell(CoveredCellConsumer)` | optional | Enumerate every 8-block query cell reachable. Default expands a cube from `affectingRadius()`; return `false` for unbounded reach. |
-| `void forEachAffectingPosition(minX..maxZ, PositionConsumer)` | recommended | Visit every lit block in an AABB (the Flywheel bulk path). Default brute-forces the box; override with a bounded walk. |
-| `long fingerprint()` | recommended | 64-bit hash of all query-visible state. Used for per-source section diffs. |
-| `boolean supportsSnapshotReuse()` | careful | Certify only if `fingerprint()` covers *every* field that can affect queries, coverage, or dirtying. |
-
-On certification: the default `false` is always safe but never free — **one uncertified entry disables the static-scene skip for the whole scene** and re-dirties its sections every rebuild, re-baking chunks even when nothing moved. The engine exposes `lastUncertifiedEntryCount()` so this is attributable. If your entry is immutable and its fingerprint is complete, return `true`.
-
-Entries must be **immutable once emitted**. The snapshot is shared across threads without locks; mutating an emitted entry is a data race.
-
----
-
-## Falloff Curves
-
-`dev.trulybright.core.light.Falloff` — chosen **per source**, not globally.
-
-| Curve | Shape | Character |
-|-------|-------|-----------|
-| `LINEAR` | `luminance − dist × 15 / maxRadius` | Simplest; matches how vanilla block light steps. Reaches zero at `luminance × maxRadius / 15`, so dim sources have a proportionally tighter effective sphere. |
-| `INVERSE_SQUARE` | `luminance × (1 − (d/r)²)` | Physically motivated; brighter core, longer tail. Best-looking for point sources like torches. Evaluates entirely on squared distance — no `sqrt` in the inner loop. |
-| `SMOOTHSTEP` | `luminance × smoothstep(1 − d/r)` | Soft taper to zero at the edge; minimizes visible chunk-rebuild "pop" when a moving source crosses a cell boundary. |
-
-The evaluation API is squared-distance-first so per-cell loops defer `Math.sqrt` until a curve genuinely needs it:
-
-```java
-double evaluateSq(double distSq, double luminance, double maxRadiusSq, double invMaxRadius);
-double cutoffRadius(double luminance, double maxRadius, double invMaxRadius);
-```
-
-`cutoffRadius` returns a radius beyond which the curve is provably non-positive; everything that *locates* a source (index coverage, section dirtying, bulk walks) is bounded by it instead of the nominal radius. You only interact with these methods if you implement a custom `SpatialEntry`.
-
-`CoreConfig.defaultFalloff` (default `LINEAR`) is what built-in item/entity lights use.
-
----
-
-## Light Contributions
-
-`dev.trulybright.core.light.LightContribution` — the value type all queries return:
-
-```java
-public record LightContribution(double luminance, float red, float green, float blue) {
-    public static final LightContribution ZERO;      // luminance 0
-    public static final LightContribution WHITE_15;  // full white
-
-    public static LightContribution white(double luminance);
-    public static LightContribution colored(double luminance, float r, float g, float b);
-    public LightContribution combine(LightContribution other); // saturating max
+dependencies {
+    // truly-bright-<project ID>:<file ID>, here Forge 1.20.1
+    compileOnly("curse.maven:truly-bright-1527377:10525830")
 }
 ```
 
-- `luminance` is `[0, 15]`; the RGB channels are `[0, 1]` multipliers.
-- `combine` keeps whichever contribution is brighter (max, not additive) — the same rule the engine applies when several sources reach one block.
-- Color is tracked through the whole engine even though today's lightmap output is monochrome. It collapses to grayscale only at the `LightmapWriter` boundary, and the planned Iris/Oculus path will route the same records to a shader-side buffer instead. Set real colors now; they will light up when the shader path ships.
+File IDs of the 1.0.0 jars:
+
+| Minecraft | NeoForge | Forge | Fabric | Quilt |
+|-----------|----------|-------|--------|-------|
+| 1.20.1 | n/a | `10525830` | `10525831` | use Fabric |
+| 1.21.1 | `10546794` | `10546791` | `10546770` | `10546785` |
+| 26.1 | `10558478` | `10558474` | `10558469` | `10558462` |
+| 26.2 | `10583647` | `10583643` | `10583638` | `10583640` |
+| 26.3 | `10583669` | `10583667` | `10583653` | `10583660` |
+| 26.4, 26.4.1 | `10586777` | `10586775` | `10586773` | `10586768` |
+
+Plain `compileOnly` is enough to compile, on every toolchain, because the API names no Minecraft classes and so needs no remapping. To also have Truly Bright running in your development client, add it through your toolchain's configuration for mods, such as Loom's `modLocalRuntime`.
+
+Use only `dev.trulybright.api` and `dev.trulybright.api.builders`. The jar also contains `dev.trulybright.core` and the loader packages; those are internal and change without notice. Do not bundle the API classes in your own jar.
+
+---
+
+## Optional Dependency
+
+Keep every call to the API in one class, and touch that class only once you know that Truly Bright is installed. The JVM then never tries to load the missing API classes.
+
+```java
+// Fabric and Quilt, in your ClientModInitializer
+if (FabricLoader.getInstance().isModLoaded("trulybright")) {
+    TrulyBrightCompat.register();
+}
+
+// Forge and NeoForge, in your client setup
+if (ModList.get().isLoaded("trulybright")) {
+    TrulyBrightCompat.register();
+}
+```
+
+[RegisterGlowingItems.java](Examples/RegisterGlowingItems.java) is such a class.
+
+---
+
+## When and Where to Call the API
+
+- **When:** any time from your own mod's initialization on. It does not matter which mod starts first: what you register before Truly Bright is ready is kept and handed over once it is.
+- **Thread:** any. Registering is safe from the parallel mod loading of Forge and NeoForge.
+- **Side:** the client. Truly Bright has no server part, so register from client initialization.
+
+The code you hand over (predicates, luminance functions, behaviors, scanners) is always called on the client thread, up to 20 times a second. Keep it quick, and do not change the world from it.
+
+Nothing can be unregistered, except that a light behavior ends when its `isRemoved()` returns `true`.
+
+IDs given without a namespace mean `minecraft:`. The exception is the type ID of a predicate, which is used exactly as you write it.
+
+---
+
+## Items
+
+`TrulyBrightAPI.item(String itemId)` returns an `ItemBuilder`. The light applies when the item is held in either hand, dropped, in an item frame, or worn in an accessory slot that a [scanner](#inventory-scanners) covers.
+
+| Method | Default | Meaning |
+|--------|---------|---------|
+| `luminance(double level)` | `0` | Light level, 0 to 15, fractions allowed. Throws `IllegalArgumentException` outside that range. |
+| `waterSensitive(boolean v)` | `false` | Water puts it out: for a holder, when their eyes are under water; for a dropped or framed item, when it is in water. |
+| `color(float red, float green, float blue)` | white | Tint, 0 to 1 per channel. See [Color](#color). |
+| `dynamicLuminance(StackLuminanceFunction fn)` | none | Decide the level per stack. Replaces `luminance`. |
+| `build()` | | Returns the `ItemLightDefinition` without registering it. |
+| `register()` | | Builds and registers it. |
+
+Registering an item again replaces your earlier registration. Built-in values can be replaced the same way; registering with `luminance(0)` makes an item dark.
+
+### Light that depends on the stack
+
+```java
+TrulyBrightAPI.item("yourmod:battery_lamp")
+        .dynamicLuminance(stack -> stack.boolTag("Lit", false)
+                ? stack.intTag("Charge", 0) * 15 / 100
+                : 0)
+        .register();
+```
+
+`StackLuminanceFunction` is `int apply(ItemStackContext stack)`. Return 0 for no light; results outside 0 to 15 are clamped. It runs for each such stack nearby on every scan.
+
+`ItemStackContext` offers:
+
+| Method | Returns |
+|--------|---------|
+| `itemId()` | Registry ID of the item |
+| `count()`, `isEmpty()` | Size of the stack, and whether it is empty |
+| `hasTag(String key)` | Whether the stack's data has this key |
+| `intTag(String key, int fallback)` | The number under this key |
+| `stringTag(String key, String fallback)` | The text under this key |
+| `boolTag(String key, boolean fallback)` | The boolean under this key |
+
+The `fallback` is returned if the key is missing or has another type. Only top-level keys can be read. Which data this is depends on the Minecraft version: see [Minecraft version differences](#minecraft-version-differences).
+
+---
+
+## Entities
+
+`TrulyBrightAPI.entity(String entityTypeId)` returns an `EntityBuilder`. It describes how an entity of that type glows by itself.
+
+| Method | Default | Meaning |
+|--------|---------|---------|
+| `luminance(double level)` | `0` | Light level, 0 to 15. Throws `IllegalArgumentException` outside that range. |
+| `color(float red, float green, float blue)` | white | Tint, 0 to 1 per channel. |
+| `when(EntityPredicate predicate)` | always | Which entities of this type it applies to. |
+| `providedLuminance(LuminanceProvider provider)` | none | Compute level and color per entity. Replaces `luminance` and `color`. |
+| `build()` | | Returns the `EntityLightDefinition` without registering it. |
+| `register()` | | Builds and registers it. |
+
+```java
+// Brighter the more it is hurt.
+TrulyBrightAPI.entity("yourmod:magma_beast")
+        .providedLuminance(ctx -> LightContribution.colored(
+                15 - Math.min(10, ctx.health() / 4), 1f, 0.5f, 0.2f))
+        .register();
+```
+
+`LuminanceProvider` is `LightContribution lightFor(EntityContext ctx)`; `LuminanceProvider.constant(level)` and `LuminanceProvider.colored(level, r, g, b)` make fixed ones. A `LightContribution` is a level and a color: use `LightContribution.white(level)`, `LightContribution.colored(level, r, g, b)` or `LightContribution.ZERO`. Levels outside 0 to 15 are clamped.
+
+How an entity's light is decided:
+
+1. The first definition that matches the entity decides, even if it says 0. That is how you switch off a built-in glow.
+2. If none matches and the entity is on fire, it glows at 15.
+3. Otherwise the [built-in value](#built-in-lights) of its type counts, if there is one.
+4. If something it holds or wears is brighter than that, the item's light is used instead.
+
+**Fire is special.** While an entity burns, only definitions whose predicate calls `ctx.isOnFire()` are considered. A definition that does not ask about fire does not dim a burning entity.
+
+You can register several definitions for one type. They are asked from the latest registration to the earliest, so register the general one first and the special ones after it.
 
 ---
 
 ## Entity Predicates
 
-`dev.trulybright.core.api.predicate.EntityPredicate` decides *when* an entity lights up. It is JSON-driven with an **open type registry** — mods register new predicate types by string id, and resource packs / definitions reference them without Truly Bright knowing about your mod.
+An `EntityPredicate` decides whether a definition applies. In code, a lambda is enough, and predicates combine with `and`, `or` and `negate`:
 
 ```java
-@FunctionalInterface
-public interface EntityPredicate {
-    boolean test(EntityContext ctx);
+EntityPredicate hurt = ctx -> ctx.health() < 6;
+EntityPredicate burning = EntityContext::isOnFire;
 
-    default EntityPredicate and(EntityPredicate other);
-    default EntityPredicate or(EntityPredicate other);
-    default EntityPredicate negate();
-
-    static void register(String typeId, Function<JsonObject, EntityPredicate> factory);
-    static EntityPredicate fromJson(JsonObject json);
-}
+TrulyBrightAPI.entity("minecraft:creeper")
+        .luminance(12)
+        .when(hurt.and(burning.negate()))
+        .register();
 ```
 
-Register your own type at mod init:
+`EntityPredicate.ALWAYS` and `EntityPredicate.NEVER` are there too.
+
+### Your own types for JSON
+
+`TrulyBrightAPI.predicateType` makes a predicate available to [JSON definitions](#json-definitions), including those in resource packs. The function gets the JSON object that names the type:
 
 ```java
-EntityPredicate.register("yourmod:health_below", json -> {
+TrulyBrightAPI.predicateType("yourmod:health_below", json -> {
     float threshold = json.get("threshold").getAsFloat();
     return ctx -> ctx.health() < threshold;
 });
 ```
 
-JSON form — the `type` field selects the registered factory; every other key is yours:
-
 ```json
 { "type": "yourmod:health_below", "threshold": 6.0 }
 ```
 
-**Built-in predicate types** (registered by Truly Bright at init):
+Register types during mod initialization, so that they are there when the game first loads its resources.
 
-| Type | Extra fields | Matches when |
-|------|--------------|--------------|
-| `trulybright:always` | — | Always. Also the default when `type` is omitted. |
-| `trulybright:never` | — | Never. |
-| `trulybright:type` | `entity_type` | The entity's registry id equals `entity_type`. |
-| `trulybright:on_fire` | — | The entity is burning. |
-| `trulybright:in_water` | — | The entity is in water. |
-| `trulybright:moving` | `min_speed` (default `0.05`) | Velocity magnitude ≥ `min_speed`. |
-| `trulybright:dimension` | `dimension` | The entity is in the given dimension id. |
-| `trulybright:flag` | `key` | The loader adapter set the named boolean flag. |
+### Built-in types
 
-`fromJson` throws `IllegalArgumentException` for an unregistered type — register your types before anything parses definitions that use them (mod init is early enough; the JSON definition loader ships in v0.2).
+| Type | Fields | Matches when |
+|------|--------|--------------|
+| `trulybright:always` | | Always. Also used if `type` is left out. |
+| `trulybright:never` | | Never. |
+| `trulybright:type` | `entity_type` | The entity is of this type. |
+| `trulybright:on_fire` | | It is on fire. |
+| `trulybright:in_water` | | It is in water. |
+| `trulybright:moving` | `min_speed`, default `0.05` | It moved at least this many blocks in this tick. |
+| `trulybright:dimension` | `dimension` | It is in this dimension. |
 
-Combinators compose in code: `burning.and(inOverworld).or(isBoss.negate())`.
+There is no built-in type that combines others. For that, register your own type and combine them in code.
 
 ---
 
-## Entity Context Reference
+## Entity Context
 
-Predicates evaluate against `dev.trulybright.core.api.predicate.EntityContext` — a loader-agnostic snapshot of the entity, not a Minecraft `Entity`. This keeps predicate logic unit-testable and portable across loaders.
+What predicates and luminance providers see of an entity:
 
 | Method | Returns |
 |--------|---------|
-| `typeId()` | Entity registry id, e.g. `"minecraft:creeper"`. |
-| `inTags(String... tags)` | Whether the entity type is in all given tags. |
-| `isOnFire()` / `isInWater()` / `isWet()` / `isInvisible()` | State flags. |
-| `posX()` / `posY()` / `posZ()` | World position. |
-| `velocityMagnitude()` | Speed in blocks/tick. |
-| `age()` | Ticks alive. |
-| `health()` | Current health. |
-| `dimensionId()` / `biomeId()` | Location ids, e.g. `"minecraft:the_nether"`. |
-| `flag(String key)` | Arbitrary loader-set boolean flag. |
-| `attribute(String key, double fallback)` | Arbitrary loader-set numeric attribute. |
+| `typeId()` | Registry ID of the entity type, such as `minecraft:creeper` |
+| `inTags(String... tags)` | Whether the entity type is in **any** of these tags, such as `minecraft:raiders` |
+| `isOnFire()` | Whether it burns |
+| `isInWater()` | Whether it touches water |
+| `isWet()` | Whether it is in water or rain |
+| `isInvisible()` | Whether it is invisible |
+| `posX()`, `posY()`, `posZ()` | Position |
+| `velocityMagnitude()` | How far it moved in this tick, in blocks |
+| `age()` | Ticks since the client first saw it |
+| `health()` | Health, or 0 if it is not a living entity |
+| `dimensionId()`, `biomeId()` | IDs of the dimension and the biome it is in |
+| `attribute(String key, double fallback)` | Current value of an attribute, or `fallback` if it has none by this ID |
+| `flag(String key)` | Reserved. Always `false` for now. |
 
-`flag` and `attribute` are the escape hatch: loader adapters (or your mod, if you provide the adapter) can expose modded state — "is charged", "mana level" — without core API changes.
+The client knows only the attributes the server sends. For others, such as attack damage, `attribute` returns the base value.
+
+The context is valid only during the call. Truly Bright reuses the object for the next entity, so do not keep it.
 
 ---
 
-## Data-Driven Definitions (v0.2 Preview)
+## Light Behaviors
 
-> The JSON definition **loader** ships in v0.2 (see [roadmap](#versioning--roadmap)). The record types and predicate JSON format below are stable API today; the file-loading pipeline is not yet wired.
-
-An entity light rule pairs a predicate with a luminance provider:
+A `LightBehavior` is for light that belongs to no item or entity: beams, spells, pulsing crystals. Truly Bright asks it regularly where its light is right now.
 
 ```java
-public record EntityLightDefinition(String id, EntityPredicate match, LuminanceProvider luminance) {}
+public interface LightBehavior {
+    void emit(LightEntrySink sink);
 
-@FunctionalInterface
-public interface LuminanceProvider {
-    LightContribution lightFor(EntityContext ctx);
-
-    static LuminanceProvider constant(double luminance);
-    static LuminanceProvider colored(double luminance, float r, float g, float b);
+    default boolean isRemoved() { return false; }
 }
 ```
 
-Definitions will load from `data/<namespace>/dynamiclights/entity/*.json` and stack — the first matching definition in load order wins per entity per tick:
+```java
+TrulyBrightAPI.behavior(sink -> sink.accept(
+        LightEntry.whitePoint("yourmod:beacon", 128.5, 71.5, -204.5, 12, 8, Falloff.SMOOTHSTEP)))
+        .register();
+```
+
+In `emit`, pass one `LightEntry` to the sink for each point of light. An entry you do not emit the next time is gone.
+
+| `LightEntry` component | Meaning |
+|------------------------|---------|
+| `String sourceId` | A name for this light that stays the same while it exists. Not null. |
+| `double x, y, z` | Position in the world. Blocks are lit by the distance to their center. |
+| `double luminance` | Level above 0, up to 15. Higher is cut to 15; 0 and below is left out. |
+| `double radius` | Radius in blocks. Cut to 64; negative or NaN is left out. |
+| `Falloff falloff` | [Falloff curve](#falloff-curves). Not null. |
+| `float r, g, b` | Tint, 0 to 1 per channel |
+
+`LightEntry.whitePoint(sourceId, x, y, z, luminance, radius, falloff)` is the short form for white light.
+
+**When `emit` is called:** once per light update, which the player's quality setting puts at 2 to 20 times a second. It is not called while there is no world, while quality is off, or in a dimension the player has excluded.
+
+**Good behavior:**
+
+- **Keep `sourceId` stable, and unique for each entry.** Give the points of a beam `yourmod:beam/7/0`, `yourmod:beam/7/1` and so on. Truly Bright compares each light with its previous state to redraw only the chunk sections that changed.
+- **Round values that change all the time.** Each change redraws every chunk section the light touches. A pulse rounded to quarter levels looks the same as a smooth one and redraws far less.
+- **Keep the radius small,** 8 blocks or less where you can.
+- **End it.** Return `true` from `isRemoved()` when the light is over. The behavior is then dropped for good.
+- **Mind the world.** A behavior outlives leaving the world or changing dimension, and its coordinates then light the wrong place. Check that you are still in the right level, and otherwise emit nothing or end it.
+
+Registering the same object twice gives two lights.
+
+---
+
+## Falloff Curves
+
+How a `LightEntry` gets dimmer with distance `d`, for luminance `L` and radius `r`:
+
+| Curve | Level at distance `d` | Character |
+|-------|-----------------------|-----------|
+| `LINEAR` | `L - 15 * d / r` | Fades like the game's own light. Below level 15 it ends before the radius, at `r * L / 15`. |
+| `INVERSE_SQUARE` | `L * (1 - (d / r)²)` | Stays bright for longer, then drops off towards the edge. Despite the name, not the physical law. |
+| `SMOOTHSTEP` | `L * (3t² - 2t³)` with `t = 1 - d / r` | Soft edge. Best for lights that move. |
+
+All of them are 0 from the radius on. `Falloff` also has the public methods `evaluateSq` and `cutoffRadius`, which Truly Bright itself calculates with.
+
+This choice is only for behaviors. Items and entities use the curve and the reach from the player's settings.
+
+### Color
+
+Truly Bright keeps the color of every light, but the game's lightmap has no color for block light, so for now **all light is drawn white**. Set the colors you want anyway: a colored output for shader packs is planned, and your definitions will not need to change.
+
+### Several lights in one place
+
+Lights do not add up: the brightest one counts. Dynamic light also never makes a block darker than the game has it.
+
+---
+
+## Inventory Scanners
+
+A scanner tells Truly Bright about items in slots it does not know, such as those of your own backpack or trinket system. It only finds the items; how brightly they glow comes from their item definitions.
+
+Covered already: both hands, dropped items, item frames, and these accessory mods:
+
+| Mod | Loaders | Minecraft |
+|-----|---------|-----------|
+| Curios | Forge on 1.20.1, NeoForge from 1.21.1 | All versions |
+| Trinkets | Fabric, Quilt | All versions |
+| Accessories | Fabric, Quilt | 1.20.1, 1.21.1 |
+
+```java
+public interface InventoryScanner {
+    String id();                          // "yourmod:backpack"
+    void scan(InventoryScanContext ctx);
+}
+```
+
+| `InventoryScanContext` method | Meaning |
+|-------------------------------|---------|
+| `owner()` | The entity as an [`EntityContext`](#entity-context) |
+| `rawEntity()` | The Minecraft `Entity`, as an `Object`. Cast it to reach your inventory. |
+| `visitItem(String itemId, ItemStackContext stack)` | Report a stack that is not empty |
+
+```java
+TrulyBrightAPI.scanner(new HelmetScanner()).register();
+```
+
+[HelmetScanner.java](Examples/HelmetScanner.java) is a complete one. You implement `ItemStackContext` yourself, because the one Truly Bright uses is internal.
+
+Things to know:
+
+- `scan` is called for every entity within the player's scan distance, not only for players and mobs. Return early for those you have nothing for.
+- It is skipped for entities that already glow at 15.
+- All scanners but the one for hands, dropped items and item frames are off while the player has *Worn accessories* switched off.
+- Do not keep the context after the call.
+
+---
+
+## JSON Definitions
+
+Mods and resource packs can define lights without code. The files belong in `assets`, not `data`:
+
+```
+assets/<namespace>/dynamiclights/item/<any name>.json
+assets/<namespace>/dynamiclights/entity/<any name>.json
+```
+
+They are read again when the player reloads resources with F3+T. A file with a mistake is skipped, and the log says which one and why.
+
+### Items
 
 ```json
 {
-  "id": "yourmod:burning_creeper",
-  "match": {
-    "type": "trulybright:on_fire"
-  },
-  "luminance": {
-    "type": "colored",
-    "value": 14,
-    "color": [1.0, 0.55, 0.15]
-  }
+  "item": "yourmod:copper_torch",
+  "luminance": 13,
+  "water_sensitive": true,
+  "color": [1.0, 0.8, 0.5]
 }
 ```
 
-v0.5 adds the optional `trulybright:sources` network channel: servers broadcast definition JSON to connecting clients, merged at lower priority than client-local resource packs, so server admins can tag modded items as light sources without every player installing a pack. Clients on vanilla servers, and servers without the mod, fall back to client-local definitions only.
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `item` | yes | ID of the item |
+| `luminance` | yes | A number from 0 to 15, `"block"` for the light of the item's own block, or a block ID such as `"minecraft:lava"` for the light of that block |
+| `water_sensitive` | no | Water puts it out. Default `false`. |
+| `color` | no | `[red, green, blue]`, 0 to 1 each. Default white. |
 
-Until the loader ships, build `EntityLightDefinition` objects in code and drive them from your own `LightBehavior`.
+### Entities
 
----
-
-## Querying the Engine
-
-All queries read one `volatile` snapshot reference and then operate on immutable state — **safe from any thread, lock-free, no allocation on a miss**.
-
-| Method | Returns | Use for |
-|--------|---------|---------|
-| `queryAt(int x, int y, int z)` | `LightContribution` | Colored contribution at a block. Allocates one record when lit. |
-| `queryLuminanceAt(int x, int y, int z)` | `double` | Allocation-free monochrome query — the hot path. |
-| `queryLuminanceAbove(int x, int y, int z, double floor)` | `double` | Best dynamic luminance **strictly above** `floor`, or `0` when nothing beats it. Pass the vanilla block light as the floor and skip work when dynamic light can't improve the result — this is what Truly Bright's own render mixins do. |
-| `forEachActiveContribution(minX, maxX, minY, maxY, minZ, maxZ, PositionConsumer)` | — | Visit every lit block in an inclusive AABB, primitive-typed (`x, y, z, luminance, r, g, b`). The bulk path Flywheel uses to fill an 18³ section buffer without 5,832 point queries. |
-| `currentSnapshot()` | `SpatialIndex` | Pin one immutable snapshot across a multi-query pass so all reads see one consistent scene. |
-
-On a pinned snapshot, `SpatialIndex` additionally offers `mayAffect(x, y, z)` / `mayAffect(minX..maxZ)` (cheap scene-bounds rejection), `entryCount()`, `entry(int)`, `maxBlockRadius()`, `maxLuminance()`, `isEmpty()`, and `entryCountAt(cellX, cellY, cellZ)` for debug overlays.
-
-```java
-// Example: mob AI that prefers dark paths (client-side visualization)
-double dyn = engine.queryLuminanceAt(pos.getX(), pos.getY(), pos.getZ());
-int effective = Math.max(vanillaBlockLight, (int) dyn);
+```json
+{
+  "id": "minecraft:creeper",
+  "match": { "type": "trulybright:on_fire" },
+  "luminance": 14,
+  "color": [1.0, 0.55, 0.15]
+}
 ```
 
-Queries are point-in-time: two calls may observe different snapshots if a rebuild published in between. Pin `currentSnapshot()` when consistency across calls matters.
-
-**Loader-owned methods** — `rebuildSnapshot()` and `clearSnapshot()` are called by Truly Bright's own tick handlers (rebuild cadence, quality gating, dirty-section draining). Do not call them from an integrating mod; register sources and let the engine drive.
-
----
-
-## Configuration
-
-`dev.trulybright.core.config.CoreConfig` is the in-memory config shape (loader modules own serialization and GUI; a config screen ships in v0.2). Read it via `TrulyBrightNeoForge.get().config()`.
-
-| Field | Default | Meaning |
-|-------|---------|---------|
-| `quality` | `FANCY` | Master rebuild-cadence knob (below). |
-| `entitiesEmitLight` | `true` | Entity scan on/off. |
-| `selfEmitsLight` | `true` | The player's own held light. |
-| `waterSensitivityChecks` | `true` | Honor per-item water sensitivity. |
-| `enableColoredLight` | `true` | Carry RGB through the engine (collapsed to mono until a shader path is active). |
-| `enableServerSyncedSources` | `true` | Accept server-broadcast definitions (v0.5). |
-| `defaultFalloff` | `LINEAR` | Curve for built-in item/entity lights. |
-| `debugDisplayLightLevels` | `0` | Debug overlay radius around the player; `0` = off. |
-| `debugDisplayCellGrid` | `0` | Debug cell-grid overlay radius. |
-| `debugDisplayChunkRebuilds` | `0` | Debug chunk-rebuild flash radius. |
-
-`Quality` values gate how often the tick handler rebuilds the snapshot:
-
-| Quality | Min rebuild interval | Enabled |
-|---------|---------------------|---------|
-| `OFF` | — | no (engine publishes an empty snapshot; every query becomes a constant-time miss) |
-| `FASTEST` | 500 ms | yes |
-| `FAST` | 200 ms | yes |
-| `FANCY` | 50 ms | yes (default) |
-| `REALTIME` | 0 ms (every tick) | yes |
-
-The interval is a floor consulted by the tick handler, treated per-source in fast modes — a fast-moving nearby entity can still update every tick while a slow distant one is throttled. The query path itself is never gated on config: `OFF` works by publishing an empty snapshot, keeping render mixins branch-free.
-
-Treat the config as read-mostly from integrating mods. If you must flip a field at runtime, do it on the client main thread; the tick handler picks it up on the next tick.
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `id` | yes | ID of the entity type. If `match` is of the type `trulybright:type`, its `entity_type` counts instead, and `id` can be any name. |
+| `match` | no | An [entity predicate](#entity-predicates). Default: always. |
+| `luminance` | yes | A number from 0 to 15 |
+| `color` | no | `[red, green, blue]`, 0 to 1 each. Default white. |
 
 ---
 
-## Lightmap Writer
+## Which Definition Wins
 
-`dev.trulybright.core.engine.LightmapWriter` — the pure function that merges a dynamic contribution into Minecraft's packed lightmap coordinate. You only need it if you render custom geometry with your own lightmap coordinates and want it to honor dynamic light:
+From strongest to weakest:
 
-```java
-int packed = LightmapWriter.apply(vanillaLightmap, dynamicLuminance); // primitive hot path
-int packed = LightmapWriter.apply(vanillaLightmap, contribution);     // record overload
-```
+1. JSON in resource packs, from the top of the player's list down
+2. JSON in mods
+3. The Java API
+4. Built-in values, including the light of placed blocks
 
-Semantics:
+For an item, the strongest definition is used. For an entity, definitions are asked in this order until one matches.
 
-- Returns the vanilla value untouched when the dynamic luminance is `<= 0` or does not beat the vanilla block-light level (**only-brighten** rule).
-- Preserves the sky-light bits exactly.
-- Multiplies by `16.0` instead of bit-shifting by 4, preserving fractional intensity in the lightmap texture's interpolation — this is what makes fractional luminance render as a smooth gradient rather than integer steps.
+So the player's resource packs always have the last word over your mod. It also means that if you ship JSON and register the same item in code, the JSON wins.
 
 ---
 
-## Utility Classes
+## Reading Definitions Back
 
-| Class | Purpose |
-|-------|---------|
-| `spatial.CellKey` | Packed 8-block cell coordinates. Layout `23/18/23` bits (X/Y/Z, signed) — covers the full ±30M-block world border without aliasing; distinct cells can never share a key. `pack`, `fromBlockPos`, `blockToCell`, `unpackX/Y/Z`, `isPackable`. |
-| `scheduler.Sections` | Packed 16-block chunk-section coordinates, layout `22/20/22` bits — deliberately self-contained so `core` stays Minecraft-free; loaders convert to `SectionPos` at the boundary. `pack`, `unpackX/Y/Z`, `blockToSection`, `collectSphereSections`. |
-| `scheduler.ChunkRebuildScheduler` | Strategy interface for deciding which sections to rebuild between snapshots. Ships `Simple` (every touched section) and `Culling` (Chebyshev-radius cull around the camera). Currently reserved — the live pipeline dirties incrementally inside `rebuildSnapshot()`. |
-
-Note the two packing schemes are different (cells 8-wide `23/18/23`, sections 16-wide `22/20/22`) — never mix their keys.
-
----
-
-## Diagnostics
-
-`LightingEngine` exposes counters for debug HUDs and profiling:
-
-| Method | Meaning |
+| Method | Returns |
 |--------|---------|
-| `performedRebuilds()` / `skippedRebuilds()` | Lifetime rebuild vs. static-scene-skip counts. A healthy static scene skips almost everything. |
-| `lastEntryCount()` | Entries in the last emission. |
-| `lastChangedSourceCount()` | Logical sources whose fingerprint changed last rebuild. |
-| `lastDirtiedSectionCount()` | Chunk sections dirtied last rebuild. |
-| `lastUncertifiedEntryCount()` | Entries without certified fingerprints last emission. **Nonzero means the static-scene skip is disabled and their sections re-bake every rebuild** — if your integration shows up here, look at `supportsSnapshotReuse()`. |
-| `averageRebuildNanos()` | Rolling average over the last 40 rebuilds. |
-| `sourcesView()` | Live view of registered sources. |
+| `TrulyBrightAPI.viewItem(String itemId)` | `Optional<ItemLightDefinition>`: the definition in effect for this item, whoever made it |
+| `TrulyBrightAPI.viewEntityDefinitions()` | `List<EntityLightDefinition>`: all definitions, in the order in which they are asked |
+| `TrulyBrightAPI.viewInventoryScanners()` | `List<InventoryScanner>`: all scanners, including the built-in ones |
 
-A typical F3-style overlay: `entries=42 rebuilds=118/9,204 skipped dirty=3 uncertified=0 avg=41µs`.
+The lists cannot be changed. Before Truly Bright is ready, all three are empty. JSON definitions and the light of placed blocks appear once the game has loaded its resources, and items the player has excluded are missing. The built-in values of entity types are not in the list.
 
 ---
 
-## Threading Contract
+## Player Settings
 
-The engine's rules, in one place:
+Players can change what your registrations look like, in the settings screen or in `config/trulybright.properties`:
 
-| Operation | Allowed threads |
-|-----------|-----------------|
-| `addSource` / `removeSource` | Client main thread (the source set is a `CopyOnWriteArraySet`, but registration order interacts with the rebuild). |
-| `emit(...)` callbacks | Called by the engine on the client main thread. |
-| `rebuildSnapshot()` / `clearSnapshot()` | Client main thread, and only by Truly Bright's tick handler. |
-| `queryAt` / `queryLuminanceAt` / `queryLuminanceAbove` / `forEachActiveContribution` / `currentSnapshot` | **Any thread.** Lock-free volatile-read of an immutable snapshot. |
-| Reading config | Any thread (plain fields; treat as eventually consistent). |
+| Setting | Effect on |
+|---------|-----------|
+| Brightness, reach, falloff | Items and entities. Behaviors are drawn as you emit them. |
+| Scan distance (default 32 blocks) | Items, entities and scanners. Behaviors have no distance limit. |
+| Quality | How often light is updated. Off means no dynamic light at all. |
+| Switches for held, dropped, framed and worn items, burning and glowing entities | Items, entities and scanners |
+| Water sensitivity | `waterSensitive` items |
+| Excluded items and entities | Those items and entities, whoever defined them |
+| Excluded dimensions | Everything |
 
-Entries you emit must be immutable, and anything your `SpatialEntry` implementation touches during a query must be safe for concurrent readers — queries run on chunk-bake workers and render threads simultaneously.
+With the default settings, a light of level 15 reaches 7.75 blocks, and dimmer ones reach proportionally less.
 
----
-
-## Renderer Compatibility
-
-What your registered lights automatically work with:
-
-- **Vanilla** — `LevelRenderer.getLightColor(...)` and entity self-light are hooked with floor-aware, allocation-free queries.
-- **Embeddium** — its NeoForge 1.21.1 light lookup delegates through the same `getLightColor` path; no extra work.
-- **Flywheel instanced rendering** (Create, Create Aeronautics contraptions, Colorwheel) — Truly Bright layers dynamic luminance into Flywheel's GPU section-light buffer via `LightDataCollector.collectSection` and pushes synthetic light updates so affected sections re-collect. Any mod rendering through Flywheel's `BlockEntityVisual`/`EntityVisual` inherits this for free — including light your behaviors emit.
-- **Iris / Oculus** — planned; will expose the RGB channel via shader-side buffers. Colored contributions you register today are forward-compatible.
-- **Other dynamic-lighting mods** — incompatible by nature; install one or the other.
+The API gives no access to the settings.
 
 ---
 
-## Versioning & Roadmap
+## When Your Code Throws
 
-| Version | Contents |
-|---------|----------|
-| **v0.1** (current) | Engine, behavior/predicate/luminance API, NeoForge + Fabric clients, vanilla/Embeddium/Flywheel paths, built-in source table, core unit tests. |
-| v0.2 | JSON definition loader (`data/<ns>/dynamiclights/`), config screen. |
-| v0.3 | Per-source fast/fancy modes, debug HUD, in-game toggle. |
-| v0.5 | Server-driven definitions over the `trulybright:sources` channel, shader-side RGB output. |
-| v1.0 | Datapack biome/dimension scoping, additional loader ports as demanded. |
+An exception in your code does not crash the game. Truly Bright logs it and goes on:
 
-Pre-1.0, minor versions may adjust API details; the surfaces documented here (`BuiltinLuminance`, `LightSource`/`LightBehavior`, `PointLightEntry`, `EntityPredicate`, engine queries) are considered stable in shape.
+| What throws | What happens |
+|-------------|--------------|
+| A `StackLuminanceFunction` | That stack gives no light this time |
+| An entity predicate or `LuminanceProvider` | That definition is skipped this time |
+| `LightBehavior.emit` | All light of that behavior is left out this time |
+| `LightBehavior.isRemoved` | The behavior is removed |
+| `InventoryScanner.scan` | The scanner is removed until the game restarts |
+| A predicate type's function | The JSON file that uses it is skipped |
+
+A position that is infinite or NaN in a `LightEntry` counts as a failure of `emit`.
+
+---
+
+## Minecraft Version Differences
+
+| | 1.20.1 | 1.21.1 | 26.x |
+|---|---|---|---|
+| `ItemStackContext` tag methods read | The stack's NBT | The `minecraft:custom_data` component | The `minecraft:custom_data` component |
+| Attribute IDs, as in `ctx.attribute(...)` | `minecraft:generic.armor` | `minecraft:generic.armor` | `minecraft:armor` |
+
+The tag methods cannot read other data components. If your item keeps its state in a component of its own on 1.21.1 or later, also write what the light depends on to `custom_data`.
+
+---
+
+## What Is Not in the API
+
+- **Reading the light at a position.** There is no public method for it.
+- **Settings, and the lighting engine itself.** Everything in `dev.trulybright.core` and the loader packages is internal.
+- **Sending definitions from a server.** Truly Bright runs on the client only.
+
+These are public in `dev.trulybright.api` only because Java requires it. Truly Bright calls them itself; do not use them: `TrulyBrightAPI.Backend`, `TrulyBrightAPI.installBackend`, `EntityPredicate.registerBuiltins`, `EntityPredicate.REGISTRY`, and the constructors of the builders.
+
+---
+
+## Built-in Lights
+
+Items. Those marked with a drop go out under water.
+
+| Item | Level | | Item | Level | |
+|------|-------|---|------|-------|---|
+| `minecraft:torch` | 14 | 💧 | `minecraft:crying_obsidian` | 10 | |
+| `minecraft:soul_torch` | 10 | 💧 | `minecraft:enchanting_table` | 7 | |
+| `minecraft:redstone_torch` | 7 | 💧 | `minecraft:lava_bucket` | 15 | 💧 |
+| `minecraft:lantern` | 15 | | `minecraft:fire_charge` | 10 | |
+| `minecraft:soul_lantern` | 10 | | `minecraft:blaze_rod` | 10 | |
+| `minecraft:glowstone` | 15 | | `minecraft:blaze_powder` | 8 | |
+| `minecraft:sea_lantern` | 15 | | `minecraft:nether_star` | 12 | |
+| `minecraft:shroomlight` | 15 | | `minecraft:glow_berries` | 14 | 💧 |
+| `minecraft:jack_o_lantern` | 15 | | `minecraft:glow_ink_sac` | 8 | |
+| `minecraft:end_rod` | 14 | | `minecraft:glowstone_dust` | 8 | |
+| `minecraft:conduit` | 15 | | `minecraft:prismarine_crystals` | 8 | |
+| `minecraft:campfire` | 15 | 💧 | `minecraft:spectral_arrow` | 8 | |
+| `minecraft:soul_campfire` | 10 | 💧 | `minecraft:magma_block` | 3 | |
+| `minecraft:beacon` | 15 | | | | |
+
+Every other block item, from Minecraft or a mod, has the level its block has when placed.
+
+Entities:
+
+| Entity | Level | Entity | Level |
+|--------|-------|--------|-------|
+| `minecraft:blaze` | 10 | `minecraft:dragon_fireball` | 14 |
+| `minecraft:glow_squid` | 10 | `minecraft:wither_skull` | 8 |
+| `minecraft:allay` | 8 | `minecraft:spectral_arrow` | 8 |
+| `minecraft:fireball` | 14 | `minecraft:experience_orb` | 6 |
+| `minecraft:small_fireball` | 10 | `minecraft:end_crystal` | 14 |
+
+Anything on fire glows at 15.
+
+---
+
+## Migrating from the 0.1.0 Docs
+
+| Then | Now |
+|------|-----|
+| `BuiltinLuminance.registerItem(id, level, water)` | `TrulyBrightAPI.item(id).luminance(level).waterSensitive(water).register()` |
+| `BuiltinLuminance.registerEntityType(id, level)` | `TrulyBrightAPI.entity(id).luminance(level).register()` |
+| `engine.addSource(source)` | `TrulyBrightAPI.behavior(behavior).register()` |
+| `engine.removeSource(source)` | Return `true` from `isRemoved()` |
+| `dev.trulybright.core.api.behavior.LightBehavior`, `emit(SpatialEntrySink)` | `dev.trulybright.api.LightBehavior`, `emit(LightEntrySink)` |
+| `new PointLightEntry(long id, ...)` | `new LightEntry(String id, ...)`, with an ID of its own for each entry |
+| Your own `SpatialEntry` | Several `LightEntry` points |
+| `dev.trulybright.core.light.Falloff`, `LightContribution` | `dev.trulybright.api.Falloff`, `LightContribution` |
+| `dev.trulybright.core.api.predicate.*` | `dev.trulybright.api.*` |
+| `EntityPredicate.register(type, factory)` | `TrulyBrightAPI.predicateType(type, factory)`. The old method still exists and does the same. |
+| Predicate type `trulybright:flag` | Removed |
+| `inTags(...)` matched if the entity was in all tags | Matches if it is in any of them |
+| `TrulyBrightNeoForge.get()`, `TrulyBrightFabric.get()` | None. You no longer need the engine. |
+| `queryLuminanceAt(...)` and the other queries, `LightmapWriter`, `CoreConfig` | None. Internal. |
+| `data/<ns>/dynamiclights/entity/` | `assets/<ns>/dynamiclights/entity/` |
+| `"luminance": { "type": "colored", "value": 14, "color": [...] }` | `"luminance": 14, "color": [...]` |
 
 ---
 
 ## Examples
 
-Runnable, self-contained examples live in [`Examples/`](Examples/README.md). None of them require anything beyond a standard mod-dev environment with Truly Bright on the classpath.
-
-| File | Language | What it demonstrates |
-|------|----------|----------------------|
-| `RegisterGlowingItems.java` | Java | One-liner integration: modded items & entity types via `BuiltinLuminance`, including overriding a vanilla default |
-| `PulsingCrystalBehavior.java` | Java | A time-varying `LightBehavior` with fingerprint-friendly luminance quantization |
-| `SweptBeamBehavior.java` | Java | A projectile tracer beam emitting many entries under one source id, with `isRemoved()` lifecycle |
-| `CustomPredicateType.java` | Java | Registering JSON predicate types and composing predicates with combinators |
-| `LightLevelQuery.java` | Java | Reading dynamic light back out of the engine, snapshot pinning, and the diagnostics counters |
-| `entity-light-definition.json` | JSON | v0.2-preview data-driven entity light definition |
+| File | What it shows |
+|------|---------------|
+| [RegisterGlowingItems.java](Examples/RegisterGlowingItems.java) | Items and entities, light that depends on the stack, replacing a built-in value |
+| [CustomPredicateType.java](Examples/CustomPredicateType.java) | A predicate type for JSON, and predicates combined in code |
+| [PulsingCrystalBehavior.java](Examples/PulsingCrystalBehavior.java) | A light that changes over time |
+| [SweptBeamBehavior.java](Examples/SweptBeamBehavior.java) | A beam of several lights that ends by itself |
+| [HelmetScanner.java](Examples/HelmetScanner.java) | An inventory scanner |
+| [item-light-definition.json](Examples/item-light-definition.json) | An item in JSON |
+| [entity-light-definition.json](Examples/entity-light-definition.json) | An entity in JSON |
 
 ---
 
 ## License
 
-All Rights Reserved. Truly Bright is proprietary software; see [LICENSE](LICENSE). The examples in `Examples/` may be used as a reference for building integrations with Truly Bright.
+All Rights Reserved. Truly Bright is proprietary software; see [LICENSE](LICENSE). You may use and adapt the code in `Examples/` to integrate with Truly Bright.

@@ -1,75 +1,71 @@
 /*
  * SweptBeamBehavior.java
  *
- * A projectile tracer: lights the full path a projectile traveled this tick
- * as a beam of point entries, then removes itself when the projectile dies.
+ * Lights the whole way a projectile covered in a tick, as a row of lights, and
+ * ends when the projectile is gone.
  *
- * Demonstrates:
- *   - one behavior emitting MANY entries per rebuild (the sink-based API)
- *   - all entries sharing ONE stable sourceId, so the engine treats the whole
- *     beam as a single logical source when diffing and dirtying sections
- *   - self-removal via isRemoved() - no need to hold an engine reference
+ * Each light of the row has an ID of its own that stays the same from tick to
+ * tick, so Truly Bright can tell which of them moved.
  *
- * Usage (from your projectile's tick logic):
- *   SweptBeamBehavior beam = new SweptBeamBehavior(projectileEntityId);
- *   TrulyBrightNeoForge.get().engine().addSource(beam);   // once, on spawn
- *   beam.update(oldX, oldY, oldZ, newX, newY, newZ);       // every tick
- *   beam.discard();                                        // on impact/despawn
+ * Usage, on the client:
+ *   SweptBeamBehavior beam = new SweptBeamBehavior(projectile.getId());
+ *   TrulyBrightAPI.behavior(beam).register();          // once, when it appears
+ *   beam.update(oldX, oldY, oldZ, newX, newY, newZ);   // every tick
+ *   beam.discard();                                    // when it is removed
  */
 package com.examplemod.light;
 
-import dev.trulybright.core.api.behavior.LightBehavior;
-import dev.trulybright.core.engine.source.PointLightEntry;
-import dev.trulybright.core.light.Falloff;
+import dev.trulybright.api.Falloff;
+import dev.trulybright.api.LightBehavior;
+import dev.trulybright.api.LightEntry;
+import dev.trulybright.api.LightEntrySink;
 
 public final class SweptBeamBehavior implements LightBehavior {
-	/** Blocks between tracer points. Smaller = smoother beam, more entries. */
+	/** Blocks between two lights. */
 	private static final double STEP = 2.0;
+	/** So that a projectile that is teleported does not light half the world. */
+	private static final int MAX_LIGHTS = 16;
 
-	private final long sourceId;
-	private volatile double fromX, fromY, fromZ;
-	private volatile double toX, toY, toZ;
-	private volatile boolean hasSegment;
-	private volatile boolean removed;
+	private final String idPrefix;
+	private double fromX, fromY, fromZ;
+	private double toX, toY, toZ;
+	private boolean started;
+	private boolean removed;
 
-	public SweptBeamBehavior(int projectileEntityId) {
-		// The entity's network id is the conventional stable identity for
-		// entity-derived lights; offset it into a namespace of our own so it
-		// cannot collide with Truly Bright's built-in entity scan.
-		this.sourceId = 0x4245414D_00000000L | (projectileEntityId & 0xFFFFFFFFL);
+	public SweptBeamBehavior(int entityId) {
+		this.idPrefix = "examplemod:beam/" + entityId + "/";
 	}
 
-	/** Feed the segment the projectile covered this tick (client main thread). */
+	/** Call on the client thread, which is also the one that calls {@link #emit}. */
 	public void update(double fromX, double fromY, double fromZ,
 					   double toX, double toY, double toZ) {
 		this.fromX = fromX; this.fromY = fromY; this.fromZ = fromZ;
 		this.toX = toX;     this.toY = toY;     this.toZ = toZ;
-		this.hasSegment = true;
+		this.started = true;
 	}
 
 	@Override
-	public void emit(SpatialEntrySink sink) {
-		if (!hasSegment) return;
+	public void emit(LightEntrySink sink) {
+		if (!started) return;
 
 		double dx = toX - fromX, dy = toY - fromY, dz = toZ - fromZ;
 		double length = Math.sqrt(dx * dx + dy * dy + dz * dz);
-		int points = Math.max(1, (int) Math.ceil(length / STEP));
+		int lights = Math.min(MAX_LIGHTS, (int) (length / STEP) + 1);
 
-		for (int i = 0; i <= points; i++) {
-			double t = (double) i / points;
-			// Every point shares the beam's sourceId: the engine aggregates
-			// them into one logical source before section dirtying.
-			sink.accept(new PointLightEntry(
-					sourceId,
-					fromX + dx * t, fromY + dy * t, fromZ + dz * t,
-					10.0,               // luminance
-					4.0,                // tight radius per tracer point
-					Falloff.LINEAR,
-					1.0f, 0.6f, 0.25f)); // hot orange
+		// From the front back, so that light 0 is always the one at the projectile.
+		for (int i = 0; i < lights; i++) {
+			double t = length == 0 ? 0 : i * STEP / length;
+			sink.accept(new LightEntry(
+					idPrefix + i,
+					toX - dx * t, toY - dy * t, toZ - dz * t,
+					10.0,                 // level
+					4.0,                  // radius in blocks
+					Falloff.SMOOTHSTEP,
+					1.0f, 0.6f, 0.25f));  // orange; drawn white for now
 		}
 	}
 
-	/** Call on impact/despawn; the engine drops the source next rebuild. */
+	/** Ends the light for good. */
 	public void discard() {
 		removed = true;
 	}
